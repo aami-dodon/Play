@@ -1,34 +1,40 @@
 services:
   backend:
     build:
-      context: ./apps/backend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/backend/Dockerfile
     restart: unless-stopped
-    ports:
-      - "${BACKEND_PORT:-6008}:${BACKEND_PORT:-6008}"
+    # no published port: only the gateway reaches the backend
     env_file:
       - ./.env
     environment:
+      NODE_ENV: production
       PORT: "${BACKEND_PORT:-6008}"
-    command: sh -c "npm run migrate:deploy && npm run dev"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   frontend:
+  # Static build served by nginx (port 8080, non-root). Never run the Vite
+  # dev server here: it is what was exploited in December 2026.
     build:
-      context: ./apps/frontend
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: apps/frontend/Dockerfile
+      args:
+        VITE_API_URL: "${VITE_API_URL:-/api}"
     restart: unless-stopped
-    environment:
-      PORT: "${FRONTEND_PORT:-6009}"
-      VITE_API_URL: "${VITE_API_URL:-http://localhost:${BACKEND_PORT:-6008}/api}"
-      VITE_ALLOWED_HOSTS: "${VITE_ALLOWED_HOSTS:-play.dodon.in,localhost,192.168.1.3}"
-    ports:
-      - "${FRONTEND_PORT:-6009}:${FRONTEND_PORT:-6009}"
-    depends_on:
-      - backend
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   # One entry point (infrastructure/gateway/nginx.conf): the frontend at /
-  # and the backend at /api/. The tunnel publishes this; on the LAN it is
-  # http://<host>:GATEWAY_PORT.
+  # and the backend at /api/. The tunnel publishes this; on this machine it
+  # is http://localhost:GATEWAY_PORT (bound to loopback only).
   gateway:
     image: nginx:1.27.5-alpine
     restart: unless-stopped
@@ -36,7 +42,7 @@ services:
       - frontend
       - backend
     ports:
-      - "${GATEWAY_PORT:-6010}:80"
+      - "127.0.0.1:${GATEWAY_PORT:-6010}:80"
     volumes:
       # nginx.conf and proxy.inc, which it includes
       - ./infrastructure/gateway:/etc/nginx/conf.d:ro

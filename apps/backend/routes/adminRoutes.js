@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const express = require("express");
 const multer = require("multer");
 const ExcelJS = require("exceljs");
@@ -14,19 +15,48 @@ const upload = multer({
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 
 function getProvidedPassword(req) {
-  return req.header("x-admin-password") || (req.body && req.body.password);
+  return req.header("x-admin-password");
 }
+
+function passwordMatches(provided) {
+  // constant-time comparison over fixed-length digests
+  const a = crypto.createHash("sha256").update(String(provided)).digest();
+  const b = crypto.createHash("sha256").update(ADMIN_PASSWORD).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+// Brute-force guard: after MAX_FAILURES wrong passwords from one address,
+// that address is refused until the window passes.
+const MAX_FAILURES = 5;
+const WINDOW_MS = 15 * 60 * 1000;
+const failures = new Map();
 
 function requireAdminPassword(req, res, next) {
   if (!ADMIN_PASSWORD) {
     return res.status(500).json({ error: "ADMIN_PASSWORD is not configured on the server." });
   }
 
+  const now = Date.now();
+  const key = req.ip || "unknown";
+  const entry = failures.get(key);
+  if (entry && now - entry.first > WINDOW_MS) {
+    failures.delete(key);
+  } else if (entry && entry.count >= MAX_FAILURES) {
+    return res.status(429).json({ error: "Too many attempts. Try again later." });
+  }
+
   const provided = getProvidedPassword(req);
-  if (!provided || provided !== ADMIN_PASSWORD) {
+  if (!provided || !passwordMatches(provided)) {
+    const current = failures.get(key) || { count: 0, first: now };
+    current.count += 1;
+    failures.set(key, current);
+    if (failures.size > 10000) {
+      failures.clear();
+    }
     return res.status(401).json({ error: "Invalid password." });
   }
 
+  failures.delete(key);
   next();
 }
 

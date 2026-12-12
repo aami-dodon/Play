@@ -13,6 +13,10 @@ const snakeRoutes = require("./features/snake/snakeRoutes");
 const chaosRoutes = require("./features/chaos/chaosRoutes");
 
 const app = express();
+app.disable("x-powered-by");
+// two proxies in front (cloudflared, then the gateway): req.ip is the
+// address Cloudflare reported, not a client-supplied X-Forwarded-For value
+app.set("trust proxy", 2);
 const PORT = process.env.PORT || process.env.BACKEND_PORT || 3000;
 const API_PREFIX = "/api";
 
@@ -29,7 +33,15 @@ const corsOptions = {
       return callback(null, true);
     }
 
-    const matches = allowedHosts.some((host) => origin.includes(host));
+    // exact hostname match: a substring test would also accept
+    // e.g. play.dodon.in.evil.com
+    let hostname = "";
+    try {
+      hostname = new URL(origin).hostname;
+    } catch {
+      hostname = "";
+    }
+    const matches = allowedHosts.includes(hostname);
     callback(matches ? null : new Error("Not allowed by CORS"), matches);
   },
 };
@@ -57,11 +69,14 @@ const swaggerOptions = {
 
 const swaggerSpec = swaggerJsDoc(swaggerOptions);
 
-app.use(
-  `${API_PREFIX}/docs`,
-  swaggerUi.serve,
-  swaggerUi.setup(swaggerSpec, { explorer: true })
-);
+// API docs are for development only
+if (process.env.NODE_ENV !== "production") {
+  app.use(
+    `${API_PREFIX}/docs`,
+    swaggerUi.serve,
+    swaggerUi.setup(swaggerSpec, { explorer: true })
+  );
+}
 
 const apiRouter = express.Router();
 
